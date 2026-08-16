@@ -97,6 +97,7 @@ function App() {
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
+  const [isAuthPasswordVisible, setIsAuthPasswordVisible] = useState(false);
   const [authName, setAuthName] = useState('');
   const [authMessage, setAuthMessage] = useState('');
   const [isAuthLoading, setIsAuthLoading] = useState(true);
@@ -394,7 +395,31 @@ function App() {
 
             <label>
               Пароль
-              <input type="password" value={authPassword} onChange={(event) => setAuthPassword(event.target.value)} minLength={6} required />
+              <span className="password-field">
+                <input
+                  type={isAuthPasswordVisible ? 'text' : 'password'}
+                  value={authPassword}
+                  onChange={(event) => setAuthPassword(event.target.value)}
+                  minLength={6}
+                  required
+                />
+                <button
+                  type="button"
+                  className="password-toggle"
+                  onClick={() => setIsAuthPasswordVisible((isVisible) => !isVisible)}
+                  aria-label={isAuthPasswordVisible ? 'Скрыть пароль' : 'Показать пароль'}
+                >
+                  <svg
+                    className="password-toggle-icon"
+                    viewBox="0 0 24 24"
+                    aria-hidden="true"
+                  >
+                    <path d="M2.25 12s3.5-6.25 9.75-6.25S21.75 12 21.75 12 18.25 18.25 12 18.25 2.25 12 2.25 12Z" />
+                    <circle cx="12" cy="12" r="3" />
+                    {isAuthPasswordVisible && <path d="M4.5 19.5 19.5 4.5" />}
+                  </svg>
+                </button>
+              </span>
             </label>
 
             <button className="primary-button" type="submit">

@@ -80,6 +80,45 @@ input.input-error-highlight {
   box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.06);
 }
 
+.password-field {
+  position: relative;
+  display: block;
+}
+
+.password-field input {
+  padding-right: 48px;
+}
+
+.password-toggle {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  min-height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: #f1f5f9;
+  color: #334155;
+  transform: translateY(-50%);
+}
+
+.password-toggle:hover {
+  background: #e2e8f0;
+}
+
+.password-toggle-icon {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+
 .segmented {
   display: grid;
   grid-template-columns: 1fr 1fr;
