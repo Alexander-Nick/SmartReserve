@@ -107,6 +107,10 @@ function App() {
 
   const canMutate = Boolean(profile?.is_verified);
 
+  function canEditBookingOwner(ownerId?: string) {
+    return Boolean(canMutate && user && (!ownerId || ownerId === user.id));
+  }
+
   useEffect(() => {
     if (!isSupabaseConfigured) {
       setIsAuthLoading(false);
@@ -244,6 +248,10 @@ function App() {
       return 'Сохранение доступно только верифицированным пользователям.';
     }
 
+    if (!canEditBookingOwner(draft.userId)) {
+      return 'Редактирование чужих бронирований недоступно.';
+    }
+
     const validationError = validateDraft(draft);
     if (validationError) {
       return validationError;
@@ -278,6 +286,13 @@ function App() {
       return;
     }
 
+    const booking = bookings.find((item) => item.id === id);
+
+    if (!canEditBookingOwner(booking?.user_id)) {
+      setNotice('Удаление чужих бронирований недоступно.');
+      return;
+    }
+
     const { error } = await supabase.from('bookings').delete().eq('id', id);
 
     if (error) {
@@ -291,7 +306,7 @@ function App() {
   }
 
   async function moveBooking(booking: Booking, dayOffset: number, minuteOffset: number) {
-    if (!canMutate) {
+    if (!canEditBookingOwner(booking.user_id)) {
       return;
     }
 
@@ -422,6 +437,7 @@ function App() {
           visibleDays={visibleDays}
           bookings={bookings}
           canMutate={canMutate}
+          currentUserId={user.id}
           onCreate={openCreateModal}
           onOpenBooking={openEditModal}
           onMoveBooking={moveBooking}
@@ -431,11 +447,12 @@ function App() {
       {modalDraft && (
         <BookingModal
           draft={modalDraft}
-          canMutate={canMutate}
+          canMutate={canEditBookingOwner(modalDraft.userId)}
+          cannotMutateReason={canMutate ? 'Редактирование чужих бронирований недоступно.' : 'Изменения доступны только после верификации.'}
           onChange={setModalDraft}
           onClose={() => setModalDraft(null)}
           onSave={saveBooking}
-          onDelete={modalDraft.id ? () => deleteBooking(modalDraft.id!) : undefined}
+          onDelete={modalDraft.id && canEditBookingOwner(modalDraft.userId) ? () => deleteBooking(modalDraft.id!) : undefined}
         />
       )}
     </main>
@@ -521,6 +538,7 @@ function TimeGridView({
   visibleDays,
   bookings,
   canMutate,
+  currentUserId,
   onCreate,
   onOpenBooking,
   onMoveBooking,
@@ -528,6 +546,7 @@ function TimeGridView({
   visibleDays: Date[];
   bookings: Booking[];
   canMutate: boolean;
+  currentUserId: string;
   onCreate: (date: Date) => void;
   onOpenBooking: (booking: Booking) => void;
   onMoveBooking: (booking: Booking, dayOffset: number, minuteOffset: number) => void;
@@ -601,7 +620,7 @@ function TimeGridView({
                 <DraggableBookingCard
                   key={booking.id}
                   booking={booking}
-                  canDrag={canMutate}
+                  canDrag={canMutate && booking.user_id === currentUserId}
                   onOpen={onOpenBooking}
                 />
               ))}
@@ -726,6 +745,7 @@ function MonthBookingButton({
 function BookingModal({
   draft,
   canMutate,
+  cannotMutateReason,
   onChange,
   onClose,
   onSave,
@@ -733,6 +753,7 @@ function BookingModal({
 }: {
   draft: BookingDraft;
   canMutate: boolean;
+  cannotMutateReason: string;
   onChange: (draft: BookingDraft) => void;
   onClose: () => void;
   onSave: (draft: BookingDraft) => Promise<string | null>;
@@ -786,7 +807,7 @@ function BookingModal({
           </p>
         )}
 
-        {!canMutate && <p className="warning">Изменения доступны только после верификации.</p>}
+        {!canMutate && <p className="warning">{cannotMutateReason}</p>}
 
         <label>
           Название встречи
