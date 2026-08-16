@@ -256,6 +256,26 @@ input.input-error-highlight {
   flex-wrap: wrap;
 }
 
+.view-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+}
+
+.my-bookings-filter {
+  display: flex;
+  align-items: center;
+  padding-right: 8px;
+  border-right: 1px solid #e2e8f0;
+}
+
+.my-bookings-button {
+  width: 180px;
+  white-space: nowrap;
+}
+
 .period-picker-field {
   position: relative;
 }
@@ -652,6 +672,10 @@ input.input-error-highlight {
   .toolbar-main,
   .toolbar-actions {
     width: 100%;
+  }
+
+  .view-controls {
+    flex: 1 1 auto;
   }
 
   .toolbar-actions select,

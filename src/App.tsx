@@ -105,6 +105,7 @@ function App() {
   const [modalDraft, setModalDraft] = useState<BookingDraft | null>(null);
   const [pendingMove, setPendingMove] = useState<PendingBookingMove | null>(null);
   const [notice, setNotice] = useState('');
+  const [isMyBookingsOnly, setIsMyBookingsOnly] = useState(false);
 
   const visibleDays = useMemo(
     () => getVisibleDays(currentDate, view),
@@ -112,6 +113,13 @@ function App() {
   );
 
   const range = useMemo(() => getVisibleRange(currentDate, view), [currentDate, view]);
+
+  const visibleBookings = useMemo(
+    () => isMyBookingsOnly && user
+      ? bookings.filter((booking) => booking.user_id === user.id)
+      : bookings,
+    [bookings, isMyBookingsOnly, user],
+  );
 
   const canMutate = Boolean(profile?.is_verified);
 
@@ -462,8 +470,10 @@ function App() {
         view={view}
         currentDate={currentDate}
         canCreate={canMutate}
+        isMyBookingsOnly={isMyBookingsOnly}
         onViewChange={setView}
         onCurrentDateChange={setCurrentDate}
+        onMyBookingsToggle={() => setIsMyBookingsOnly((value) => !value)}
         onPrevious={goPrevious}
         onNext={goNext}
         onToday={() => setCurrentDate(startOfDay(new Date()))}
@@ -475,7 +485,7 @@ function App() {
       {view === 'month' ? (
         <MonthView
           currentDate={currentDate}
-          bookings={bookings}
+          bookings={visibleBookings}
           canCreate={canMutate}
           onDateSelect={(date) => {
             setCurrentDate(date);
@@ -487,7 +497,7 @@ function App() {
       ) : (
         <TimeGridView
           visibleDays={visibleDays}
-          bookings={bookings}
+          bookings={visibleBookings}
           canMutate={canMutate}
           currentUserId={user.id}
           onCreate={openCreateModal}
@@ -523,8 +533,10 @@ function CalendarToolbar({
   view,
   currentDate,
   canCreate,
+  isMyBookingsOnly,
   onViewChange,
   onCurrentDateChange,
+  onMyBookingsToggle,
   onPrevious,
   onNext,
   onToday,
@@ -533,8 +545,10 @@ function CalendarToolbar({
   view: CalendarView;
   currentDate: Date;
   canCreate: boolean;
+  isMyBookingsOnly: boolean;
   onViewChange: (view: CalendarView) => void;
   onCurrentDateChange: (date: Date) => void;
+  onMyBookingsToggle: () => void;
   onPrevious: () => void;
   onNext: () => void;
   onToday: () => void;
@@ -580,12 +594,19 @@ function CalendarToolbar({
         </div>
       </div>
       <div className="toolbar-actions">
-        <select value={view} onChange={(event) => onViewChange(event.target.value as CalendarView)}>
-          <option value="day">День</option>
-          <option value="week">Неделя</option>
-          <option value="workWeek">Рабочая неделя</option>
-          <option value="month">Месяц</option>
-        </select>
+        <div className="view-controls">
+          <div className="my-bookings-filter">
+            <button className="my-bookings-button" type="button" onClick={onMyBookingsToggle}>
+              {isMyBookingsOnly ? 'Отобразить все' : 'Мои бронирования'}
+            </button>
+          </div>
+          <select value={view} onChange={(event) => onViewChange(event.target.value as CalendarView)}>
+            <option value="day">День</option>
+            <option value="week">Неделя</option>
+            <option value="workWeek">Рабочая неделя</option>
+            <option value="month">Месяц</option>
+          </select>
+        </div>
         <button className="primary-button" type="button" onClick={onCreate} disabled={!canCreate}>
           Забронировать
         </button>
