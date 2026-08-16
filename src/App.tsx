@@ -80,6 +80,12 @@ type BookingDraft = {
   creatorName?: string | null;
 };
 
+type PendingBookingMove = {
+  booking: Booking;
+  startsAt: Date;
+  endsAt: Date;
+};
+
 type DatePickerMode = 'days' | 'months';
 
 function App() {
@@ -96,6 +102,7 @@ function App() {
   const [isAuthLoading, setIsAuthLoading] = useState(true);
   const [isDataLoading, setIsDataLoading] = useState(false);
   const [modalDraft, setModalDraft] = useState<BookingDraft | null>(null);
+  const [pendingMove, setPendingMove] = useState<PendingBookingMove | null>(null);
   const [notice, setNotice] = useState('');
 
   const visibleDays = useMemo(
@@ -305,7 +312,7 @@ function App() {
     await loadBookings(range.start, range.end);
   }
 
-  async function moveBooking(booking: Booking, dayOffset: number, minuteOffset: number) {
+  function requestMoveBooking(booking: Booking, dayOffset: number, minuteOffset: number) {
     if (!canEditBookingOwner(booking.user_id)) {
       return;
     }
@@ -313,16 +320,36 @@ function App() {
     const startsAt = addMinutes(addDays(new Date(booking.starts_at), dayOffset), minuteOffset);
     const endsAt = addMinutes(addDays(new Date(booking.ends_at), dayOffset), minuteOffset);
 
+    setPendingMove({ booking, startsAt, endsAt });
+  }
+
+  async function confirmMoveBooking() {
+    if (!pendingMove) {
+      return;
+    }
+
+    if (!canEditBookingOwner(pendingMove.booking.user_id)) {
+      setPendingMove(null);
+      return;
+    }
+
     const { error } = await supabase
       .from('bookings')
-      .update({ starts_at: startsAt.toISOString(), ends_at: endsAt.toISOString() })
-      .eq('id', booking.id);
+      .update({ starts_at: pendingMove.startsAt.toISOString(), ends_at: pendingMove.endsAt.toISOString() })
+      .eq('id', pendingMove.booking.id);
 
     if (error) {
       setNotice('Не удалось перенести событие: возможно, есть пересечение или недостаточно прав.');
+    } else {
+      setNotice('Бронирование перенесено.');
     }
 
+    setPendingMove(null);
     await loadBookings(range.start, range.end);
+  }
+
+  function cancelMoveBooking() {
+    setPendingMove(null);
   }
 
   function goPrevious() {
@@ -440,7 +467,7 @@ function App() {
           currentUserId={user.id}
           onCreate={openCreateModal}
           onOpenBooking={openEditModal}
-          onMoveBooking={moveBooking}
+          onMoveBooking={requestMoveBooking}
         />
       )}
 
@@ -453,6 +480,14 @@ function App() {
           onClose={() => setModalDraft(null)}
           onSave={saveBooking}
           onDelete={modalDraft.id && canEditBookingOwner(modalDraft.userId) ? () => deleteBooking(modalDraft.id!) : undefined}
+        />
+      )}
+
+      {pendingMove && (
+        <MoveConfirmationModal
+          move={pendingMove}
+          onCancel={cancelMoveBooking}
+          onConfirm={confirmMoveBooking}
         />
       )}
     </main>
@@ -739,6 +774,38 @@ function MonthBookingButton({
       {formatTimeValue(new Date(booking.starts_at))} {booking.title}
       {creatorName && ` · ${creatorName}`}
     </button>
+  );
+}
+
+function MoveConfirmationModal({
+  move,
+  onCancel,
+  onConfirm,
+}: {
+  move: PendingBookingMove;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <div className="modal-backdrop" role="presentation">
+      <section className="booking-modal confirmation-modal" role="dialog" aria-modal="true" aria-labelledby="move-confirmation-title">
+        <div className="modal-header">
+          <h2 id="move-confirmation-title">Подтвердите перенос</h2>
+          <button type="button" onClick={onCancel}>×</button>
+        </div>
+
+        <p className="confirmation-text">
+          Перенести встречу <strong>{move.booking.title}</strong> на{' '}
+          <strong>{formatDate(move.startsAt)} {formatTimeValue(move.startsAt)}–{formatTimeValue(move.endsAt)}</strong>?
+        </p>
+
+        <div className="modal-actions confirmation-actions">
+          <span />
+          <button type="button" onClick={onCancel}>Отмена</button>
+          <button type="button" className="primary-button" onClick={onConfirm}>Перенести</button>
+        </div>
+      </section>
+    </div>
   );
 }
 

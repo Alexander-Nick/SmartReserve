@@ -428,6 +428,20 @@ input.input-error-highlight {
   box-shadow: 0 24px 90px rgba(15, 23, 42, 0.28);
 }
 
+.confirmation-modal {
+  width: min(440px, 100%);
+}
+
+.confirmation-text {
+  margin: 0;
+  color: #334155;
+  line-height: 1.55;
+}
+
+.confirmation-text strong {
+  color: #0f172a;
+}
+
 .modal-header,
 .modal-actions,
 .form-row {
@@ -461,6 +475,10 @@ input.input-error-highlight {
   border-radius: 999px;
   background: #f1f5f9;
   font-size: 22px;
+}
+
+.confirmation-actions {
+  margin-top: 4px;
 }
 
 .form-row > label {
