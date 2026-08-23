@@ -16,6 +16,7 @@ create table if not exists public.bookings (
   starts_at timestamptz not null,
   ends_at timestamptz not null,
   color text not null,
+  recurrence_group_id uuid,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   constraint bookings_valid_time_range check (ends_at > starts_at),
@@ -26,6 +27,7 @@ create table if not exists public.bookings (
 create index if not exists profiles_is_verified_idx on public.profiles (is_verified);
 create index if not exists bookings_time_range_idx on public.bookings (starts_at, ends_at);
 create index if not exists bookings_user_id_idx on public.bookings (user_id);
+create index if not exists bookings_recurrence_group_id_idx on public.bookings (recurrence_group_id) where recurrence_group_id is not null;
 
 create or replace function public.set_updated_at()
 returns trigger

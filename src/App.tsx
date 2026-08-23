@@ -17,6 +17,8 @@ const SLOT_HEIGHT_PX = 34;
 const DAY_START_HOUR = 9;
 const DAY_END_HOUR = 20;
 const DAY_COLUMN_WIDTH_PX = 220;
+const WEEKLY_RECURRENCE_OCCURRENCES = 12;
+const WORKDAY_RECURRENCE_OCCURRENCES = 20;
 
 const BOOKING_COLORS = [
   '#2563EB88',
@@ -49,6 +51,7 @@ const MONTH_NAMES = [
 const WEEKDAY_NAMES = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 
 type CalendarView = 'day' | 'week' | 'workWeek' | 'month';
+type RecurrencePattern = 'weekly' | 'workdays';
 
 type Profile = {
   id: string;
@@ -64,6 +67,7 @@ type Booking = {
   starts_at: string;
   ends_at: string;
   color: string;
+  recurrence_group_id: string | null;
   profiles?: {
     full_name: string | null;
   } | { full_name: string | null }[] | null;
@@ -76,6 +80,9 @@ type BookingDraft = {
   startsAtTime: string;
   endsAtTime: string;
   color: string;
+  isRecurring: boolean;
+  recurrencePattern: RecurrencePattern;
+  recurrenceGroupId?: string | null;
   userId?: string;
   creatorName?: string | null;
 };
@@ -182,7 +189,7 @@ function App() {
     setIsDataLoading(true);
     const { data, error } = await supabase
       .from('bookings')
-      .select('id, user_id, title, starts_at, ends_at, color, profiles:user_id(full_name)')
+      .select('id, user_id, title, starts_at, ends_at, color, recurrence_group_id, profiles:user_id(full_name)')
       .lt('starts_at', end.toISOString())
       .gt('ends_at', start.toISOString())
       .order('starts_at', { ascending: true });
@@ -241,6 +248,8 @@ function App() {
       startsAtTime: formatTimeValue(roundedDate),
       endsAtTime: formatTimeValue(addMinutes(roundedDate, SLOT_MINUTES)),
       color: BOOKING_COLORS[0],
+      isRecurring: false,
+      recurrencePattern: 'weekly',
     });
   }
 
@@ -254,6 +263,9 @@ function App() {
       startsAtTime: formatTimeValue(startsAt),
       endsAtTime: formatTimeValue(endsAt),
       color: booking.color,
+      isRecurring: false,
+      recurrencePattern: 'weekly',
+      recurrenceGroupId: booking.recurrence_group_id,
       userId: booking.user_id,
       creatorName: getBookingCreatorName(booking),
     });
@@ -273,27 +285,65 @@ function App() {
       return validationError;
     }
 
-    const startsAt = combineDateAndTime(draft.date, draft.startsAtTime);
-    const endsAt = combineDateAndTime(draft.date, draft.endsAtTime);
-    const payload = {
-      title: draft.title.trim(),
-      starts_at: startsAt.toISOString(),
-      ends_at: endsAt.toISOString(),
-      color: draft.color,
-    };
+    const occurrences = draft.id || !draft.isRecurring
+      ? [draft.date]
+      : getRecurringBookingDates(draft.date, draft.recurrencePattern);
+    const recurrenceGroupId = !draft.id && draft.isRecurring ? crypto.randomUUID() : null;
+    const payloads = occurrences.map((date) => {
+      const startsAt = combineDateAndTime(date, draft.startsAtTime);
+      const endsAt = combineDateAndTime(date, draft.endsAtTime);
+
+      return {
+        title: draft.title.trim(),
+        starts_at: startsAt.toISOString(),
+        ends_at: endsAt.toISOString(),
+        color: draft.color,
+        recurrence_group_id: recurrenceGroupId,
+      };
+    });
 
     const response = draft.id
-      ? await supabase.from('bookings').update(payload).eq('id', draft.id)
-      : await supabase.from('bookings').insert({ ...payload, user_id: user.id });
+      ? await supabase.from('bookings').update(payloads[0]).eq('id', draft.id)
+      : await supabase.from('bookings').insert(payloads.map((payload) => ({ ...payload, user_id: user.id })));
 
     if (response.error) {
-      return 'Не удалось сохранить: нет прав или время пересекается с другим бронированием.';
+      return draft.isRecurring && !draft.id
+        ? 'Не удалось сохранить серию: нет прав или одно из повторений пересекается с другим бронированием.'
+        : 'Не удалось сохранить: нет прав или время пересекается с другим бронированием.';
     }
 
     setModalDraft(null);
-    setNotice('Бронирование сохранено.');
+    setNotice(draft.isRecurring && !draft.id ? `Создана серия бронирований: ${payloads.length}.` : 'Бронирование сохранено.');
     await loadBookings(range.start, range.end);
     return null;
+  }
+
+  async function deleteBookingSeries(recurrenceGroupId: string) {
+    if (!canMutate) {
+      setNotice('Удаление доступно только верифицированным пользователям.');
+      return;
+    }
+
+    const seriesBooking = bookings.find((item) => item.recurrence_group_id === recurrenceGroupId);
+
+    if (!canEditBookingOwner(seriesBooking?.user_id)) {
+      setNotice('Удаление чужих бронирований недоступно.');
+      return;
+    }
+
+    const { error } = await supabase
+      .from('bookings')
+      .delete()
+      .eq('recurrence_group_id', recurrenceGroupId);
+
+    if (error) {
+      setNotice('Не удалось удалить серию бронирований.');
+      return;
+    }
+
+    setModalDraft(null);
+    setNotice('Серия бронирований удалена.');
+    await loadBookings(range.start, range.end);
   }
 
   async function deleteBooking(id: string) {
@@ -487,6 +537,7 @@ function App() {
           currentDate={currentDate}
           bookings={visibleBookings}
           canCreate={canMutate}
+          currentUserId={user.id}
           onDateSelect={(date) => {
             setCurrentDate(date);
             setView('day');
@@ -496,6 +547,7 @@ function App() {
         />
       ) : (
         <TimeGridView
+          view={view}
           visibleDays={visibleDays}
           bookings={visibleBookings}
           canMutate={canMutate}
@@ -509,12 +561,14 @@ function App() {
       {modalDraft && (
         <BookingModal
           draft={modalDraft}
+          isOwnBooking={!modalDraft.userId || modalDraft.userId === user.id}
           canMutate={canEditBookingOwner(modalDraft.userId)}
           cannotMutateReason={canMutate ? 'Редактирование чужих бронирований недоступно.' : 'Изменения доступны только после верификации.'}
           onChange={setModalDraft}
           onClose={() => setModalDraft(null)}
           onSave={saveBooking}
           onDelete={modalDraft.id && canEditBookingOwner(modalDraft.userId) ? () => deleteBooking(modalDraft.id!) : undefined}
+          onDeleteSeries={modalDraft.recurrenceGroupId && canEditBookingOwner(modalDraft.userId) ? () => deleteBookingSeries(modalDraft.recurrenceGroupId!) : undefined}
         />
       )}
 
@@ -616,6 +670,7 @@ function CalendarToolbar({
 }
 
 function TimeGridView({
+  view,
   visibleDays,
   bookings,
   canMutate,
@@ -624,6 +679,7 @@ function TimeGridView({
   onOpenBooking,
   onMoveBooking,
 }: {
+  view: CalendarView;
   visibleDays: Date[];
   bookings: Booking[];
   canMutate: boolean;
@@ -639,6 +695,7 @@ function TimeGridView({
     }),
   );
   const gridStyle = { '--days-count': visibleDays.length } as React.CSSProperties;
+  const gridClassName = `time-grid ${view === 'week' ? 'is-week-view' : ''}`;
 
   function handleDragEnd(event: DragEndEvent) {
     const booking = event.active.data.current?.booking as Booking | undefined;
@@ -658,66 +715,79 @@ function TimeGridView({
 
   return (
     <DndContext sensors={sensors} onDragEnd={handleDragEnd}>
-      <section className="time-grid" style={gridStyle}>
-        <div className="time-grid-corner" />
-        {visibleDays.map((day, dayIndex) => (
-          <div
-            key={getLocalDateKey(day)}
-            className="day-header"
-            style={{ gridColumn: dayIndex + 2 }}
-          >
-            <span>{WEEKDAY_NAMES[getMondayBasedDayIndex(day)]}</span>
-            <strong>{formatDayMonth(day)}</strong>
-          </div>
-        ))}
-
-        <div className="time-label-column">
-          {timeSlots.map((slot) => (
-            <div key={slot} className="time-label">{slot}</div>
+      <section className="time-grid-shell">
+        <section className={gridClassName} style={gridStyle}>
+          <div className="time-grid-corner" />
+          {visibleDays.map((day, dayIndex) => (
+            <DayHeader key={getLocalDateKey(day)} day={day} gridColumn={dayIndex + 2} />
           ))}
-        </div>
 
-        {visibleDays.map((day, dayIndex) => (
-          <div
-            key={getLocalDateKey(day)}
-            className="day-column"
-            style={{ gridColumn: dayIndex + 2 }}
-          >
-            {timeSlots.map((slot) => {
-              const slotDate = combineDateAndTime(day, slot);
-              return (
-                <button
-                  key={`${getLocalDateKey(day)}-${slot}`}
-                  type="button"
-                  className={`time-slot ${isHourEndSlot(slot) ? 'hour-end-slot' : ''}`}
-                  onClick={() => onCreate(slotDate)}
-                  aria-label={`Создать бронирование ${formatDate(slotDate)} ${slot}`}
-                />
-              );
-            })}
-            {bookings
-              .filter((booking) => isSameDate(new Date(booking.starts_at), day))
-              .map((booking) => (
-                <DraggableBookingCard
-                  key={booking.id}
-                  booking={booking}
-                  canDrag={canMutate && booking.user_id === currentUserId}
-                  onOpen={onOpenBooking}
-                />
-              ))}
+          <div className="time-label-column">
+            {timeSlots.map((slot) => (
+              <div key={slot} className="time-label">{slot}</div>
+            ))}
           </div>
-        ))}
+
+          {visibleDays.map((day, dayIndex) => (
+            <div
+              key={getLocalDateKey(day)}
+              className="day-column"
+              style={{ gridColumn: dayIndex + 2 }}
+            >
+              {timeSlots.map((slot) => {
+                const slotDate = combineDateAndTime(day, slot);
+                return (
+                  <button
+                    key={`${getLocalDateKey(day)}-${slot}`}
+                    type="button"
+                    className={`time-slot ${isHourEndSlot(slot) ? 'hour-end-slot' : ''}`}
+                    onClick={() => onCreate(slotDate)}
+                    aria-label={`Создать бронирование ${formatDate(slotDate)} ${slot}`}
+                  />
+                );
+              })}
+              {bookings
+                .filter((booking) => isSameDate(new Date(booking.starts_at), day))
+                .map((booking) => (
+                  <DraggableBookingCard
+                    key={booking.id}
+                    booking={booking}
+                    isOwnBooking={booking.user_id === currentUserId}
+                    canDrag={canMutate && booking.user_id === currentUserId}
+                    onOpen={onOpenBooking}
+                  />
+                ))}
+            </div>
+          ))}
+        </section>
       </section>
     </DndContext>
   );
 }
 
+function DayHeader({
+  day,
+  gridColumn,
+}: {
+  day: Date;
+  gridColumn: number;
+}) {
+  return (
+    <div className="day-header" style={{ gridColumn }}>
+      <span>{WEEKDAY_NAMES[getMondayBasedDayIndex(day)]}</span>
+      <strong>{formatDayMonth(day)}</strong>
+    </div>
+  );
+}
+
 function DraggableBookingCard({
   booking,
+  isOwnBooking,
   canDrag,
   onOpen,
 }: {
   booking: Booking;
+  isOwnBooking: boolean;
   canDrag: boolean;
   onOpen: (booking: Booking) => void;
 }) {
@@ -730,6 +800,7 @@ function DraggableBookingCard({
   const startsAt = new Date(booking.starts_at);
   const endsAt = new Date(booking.ends_at);
   const creatorName = getBookingCreatorName(booking);
+  const displayTitle = isOwnBooking ? booking.title : getPrivateBookingDisplayName(creatorName);
   const top = getMinutesFromGridStart(startsAt) / SLOT_MINUTES * SLOT_HEIGHT_PX;
   const height = Math.max(SLOT_HEIGHT_PX, differenceInMinutes(endsAt, startsAt) / SLOT_MINUTES * SLOT_HEIGHT_PX - 4);
 
@@ -749,9 +820,8 @@ function DraggableBookingCard({
       {...attributes}
       {...listeners}
     >
-      <strong>{booking.title}</strong>
+      <strong>{displayTitle}</strong>
       <span>{formatTimeValue(startsAt)}–{formatTimeValue(endsAt)}</span>
-      {creatorName && <span className="booking-creator">{creatorName}</span>}
     </button>
   );
 }
@@ -760,6 +830,7 @@ function MonthView({
   currentDate,
   bookings,
   canCreate,
+  currentUserId,
   onDateSelect,
   onCreate,
   onOpenBooking,
@@ -767,6 +838,7 @@ function MonthView({
   currentDate: Date;
   bookings: Booking[];
   canCreate: boolean;
+  currentUserId: string;
   onDateSelect: (date: Date) => void;
   onCreate: (date: Date) => void;
   onOpenBooking: (booking: Booking) => void;
@@ -790,6 +862,7 @@ function MonthView({
               <MonthBookingButton
                 key={booking.id}
                 booking={booking}
+                isOwnBooking={booking.user_id === currentUserId}
                 onOpenBooking={onOpenBooking}
               />
             ))}
@@ -803,12 +876,15 @@ function MonthView({
 
 function MonthBookingButton({
   booking,
+  isOwnBooking,
   onOpenBooking,
 }: {
   booking: Booking;
+  isOwnBooking: boolean;
   onOpenBooking: (booking: Booking) => void;
 }) {
   const creatorName = getBookingCreatorName(booking);
+  const displayTitle = isOwnBooking ? booking.title : getPrivateBookingDisplayName(creatorName);
 
   return (
     <button
@@ -817,8 +893,7 @@ function MonthBookingButton({
       style={{ backgroundColor: booking.color, color: getReadableTextColor(booking.color) }}
       onClick={() => onOpenBooking(booking)}
     >
-      {formatTimeValue(new Date(booking.starts_at))} {booking.title}
-      {creatorName && ` · ${creatorName}`}
+      {formatTimeValue(new Date(booking.starts_at))} {displayTitle}
     </button>
   );
 }
@@ -857,25 +932,30 @@ function MoveConfirmationModal({
 
 function BookingModal({
   draft,
+  isOwnBooking,
   canMutate,
   cannotMutateReason,
   onChange,
   onClose,
   onSave,
   onDelete,
+  onDeleteSeries,
 }: {
   draft: BookingDraft;
+  isOwnBooking: boolean;
   canMutate: boolean;
   cannotMutateReason: string;
   onChange: (draft: BookingDraft) => void;
   onClose: () => void;
   onSave: (draft: BookingDraft) => Promise<string | null>;
   onDelete?: () => void;
+  onDeleteSeries?: () => void;
 }) {
   const [isDatePickerOpen, setIsDatePickerOpen] = useState(false);
   const [isTitleInvalid, setIsTitleInvalid] = useState(false);
   const [saveError, setSaveError] = useState('');
   const timeOptions = getVisibleTimeSlots();
+  const shouldShowTitleField = !draft.id || isOwnBooking;
 
   function handleTitleChange(value: string) {
     if (value.trim()) {
@@ -922,17 +1002,19 @@ function BookingModal({
 
         {!canMutate && <p className="warning">{cannotMutateReason}</p>}
 
-        <label>
-          Название встречи
-          <input
-            className={isTitleInvalid ? 'input-error-highlight' : ''}
-            value={draft.title}
-            onChange={(event) => handleTitleChange(event.target.value)}
-            placeholder="Например, планирование спринта"
-            disabled={!canMutate}
-            aria-invalid={isTitleInvalid}
-          />
-        </label>
+        {shouldShowTitleField && (
+          <label>
+            Название встречи
+            <input
+              className={isTitleInvalid ? 'input-error-highlight' : ''}
+              value={draft.title}
+              onChange={(event) => handleTitleChange(event.target.value)}
+              placeholder="Например, планирование спринта"
+              disabled={!canMutate}
+              aria-invalid={isTitleInvalid}
+            />
+          </label>
+        )}
 
         <label className="date-field">
           Дата
@@ -965,6 +1047,34 @@ function BookingModal({
           </label>
         </div>
 
+        {!draft.id && (
+          <div className="recurrence-fields">
+            <label className="checkbox-field">
+              <input
+                type="checkbox"
+                checked={draft.isRecurring}
+                onChange={(event) => handleDraftChange({ ...draft, isRecurring: event.target.checked })}
+                disabled={!canMutate}
+              />
+              <span>Создать регулярное бронирование</span>
+            </label>
+
+            {draft.isRecurring && (
+              <label>
+                Повторять
+                <select
+                  value={draft.recurrencePattern}
+                  onChange={(event) => handleDraftChange({ ...draft, recurrencePattern: event.target.value as RecurrencePattern })}
+                  disabled={!canMutate}
+                >
+                  <option value="weekly">Раз в неделю</option>
+                  <option value="workdays">Каждый рабочий день</option>
+                </select>
+              </label>
+            )}
+          </div>
+        )}
+
         {saveError && <p className="modal-error" role="alert">{saveError}</p>}
 
         <div className="color-picker" aria-label="Цвет бронирования">
@@ -983,6 +1093,7 @@ function BookingModal({
 
         <div className="modal-actions">
           {onDelete && <button type="button" className="danger-button" onClick={onDelete} disabled={!canMutate}>Удалить</button>}
+          {onDeleteSeries && <button type="button" className="danger-button" onClick={onDeleteSeries} disabled={!canMutate}>Удалить серию</button>}
           <span />
           <button type="button" onClick={onClose}>Отмена</button>
           <button type="button" className="primary-button" onClick={handleSaveClick} disabled={!canMutate}>Сохранить</button>
@@ -1119,6 +1230,27 @@ function addDays(date: Date, days: number) {
   return result;
 }
 
+function getRecurringBookingDates(startDate: Date, pattern: RecurrencePattern) {
+  if (pattern === 'weekly') {
+    return Array.from({ length: WEEKLY_RECURRENCE_OCCURRENCES }, (_, index) => addDays(startDate, index * 7));
+  }
+
+  const dates: Date[] = [];
+  let currentDate = startOfDay(startDate);
+
+  while (dates.length < WORKDAY_RECURRENCE_OCCURRENCES) {
+    const dayIndex = getMondayBasedDayIndex(currentDate);
+
+    if (dayIndex < 5) {
+      dates.push(currentDate);
+    }
+
+    currentDate = addDays(currentDate, 1);
+  }
+
+  return dates;
+}
+
 function addMinutes(date: Date, minutes: number) {
   return new Date(date.getTime() + minutes * 60_000);
 }
@@ -1244,6 +1376,10 @@ function isSameDate(a: Date, b: Date) {
 function getBookingCreatorName(booking: Booking) {
   const profile = Array.isArray(booking.profiles) ? booking.profiles[0] : booking.profiles;
   return profile?.full_name?.trim() || null;
+}
+
+function getPrivateBookingDisplayName(creatorName: string | null) {
+  return creatorName || 'Создатель встречи';
 }
 
 function hexToRgb(hex: string) {
