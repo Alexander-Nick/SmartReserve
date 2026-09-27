@@ -80,54 +80,6 @@ input.input-error-highlight {
   box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.06);
 }
 
-.password-field {
-  position: relative;
-  display: block;
-}
-
-.password-field input {
-  padding-right: 48px;
-}
-
-.password-toggle {
-  position: absolute;
-  top: 50%;
-  right: 6px;
-  display: grid;
-  place-items: center;
-  width: 32px;
-  min-height: 30px;
-  padding: 0;
-  border: 0;
-  border-radius: 8px;
-  background: #f1f5f9;
-  color: #334155;
-  transform: translateY(-50%);
-}
-
-.password-toggle:hover {
-  background: #e2e8f0;
-}
-
-.password-toggle-icon {
-  width: 20px;
-  height: 20px;
-  fill: none;
-  stroke: currentColor;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 1.8;
-}
-
-.segmented {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  padding: 4px;
-  border-radius: 12px;
-  background: #f1f5f9;
-}
-
-.segmented button,
 .calendar-toolbar button,
 .toolbar-actions select,
 .user-box button,
@@ -137,16 +89,6 @@ input.input-error-highlight {
   border-radius: 10px;
   background: transparent;
   color: #334155;
-}
-
-.segmented button {
-  min-height: 36px;
-}
-
-.segmented .active {
-  background: #ffffff;
-  color: #0f172a;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.1);
 }
 
 .primary-button {
@@ -240,6 +182,7 @@ input.input-error-highlight {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
+  flex-wrap: wrap;
   margin-bottom: 14px;
   padding: 14px;
   border: 1px solid #e2e8f0;
@@ -254,6 +197,16 @@ input.input-error-highlight {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
+}
+
+.toolbar-main {
+  flex: 1 1 400px;
+}
+
+.toolbar-actions {
+  flex: 1 1 420px;
+  justify-content: flex-end;
 }
 
 .view-controls {
@@ -278,6 +231,7 @@ input.input-error-highlight {
 
 .period-picker-field {
   position: relative;
+  flex: 1 1 170px;
 }
 
 .period-title-button {
@@ -296,7 +250,7 @@ input.input-error-highlight {
 }
 
 .time-grid-shell {
-  overflow-x: auto;
+  overflow: auto;
   border: 1px solid #e2e8f0;
   border-radius: 18px;
   background: #ffffff;
@@ -582,7 +536,6 @@ input.input-error-highlight {
   top: calc(100% + 8px);
   left: 0;
   z-index: 50;
-  width: 296px;
   padding: 12px;
   border: 1px solid #e2e8f0;
   border-radius: 16px;
@@ -693,19 +646,43 @@ input.input-error-highlight {
     flex-direction: column;
   }
 
+  .calendar-toolbar {
+    gap: 8px;
+  }
+
   .user-box,
   .toolbar-main,
   .toolbar-actions {
     width: 100%;
   }
 
-  .view-controls {
-    flex: 1 1 auto;
+  .toolbar-main,
+  .toolbar-actions {
+    flex: 0 1 auto;
   }
 
-  .toolbar-actions select,
+  .view-controls {
+    width: 100%;
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+  }
+
+  .my-bookings-filter {
+    width: 100%;
+    padding: 0;
+    border: 0;
+  }
+
+  .my-bookings-button {
+    width: 100%;
+  }
+
+  .toolbar-actions select {
+    flex: 1 1 140px;
+  }
+
   .toolbar-actions .primary-button {
-    flex: 1;
+    flex: 1 1 100%;
   }
 
   .form-row,

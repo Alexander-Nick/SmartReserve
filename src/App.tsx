@@ -50,7 +50,7 @@ const MONTH_NAMES = [
 
 const WEEKDAY_NAMES = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 
-type CalendarView = 'day' | 'week' | 'workWeek' | 'month';
+type CalendarView = 'day' | 'workWeek' | 'month';
 type RecurrencePattern = 'weekly' | 'workdays';
 
 type Profile = {
@@ -58,6 +58,7 @@ type Profile = {
   email: string | null;
   full_name: string | null;
   is_verified: boolean;
+  directory_user_id: string | null;
 };
 
 type Booking = {
@@ -68,6 +69,7 @@ type Booking = {
   ends_at: string;
   color: string;
   recurrence_group_id: string | null;
+  directory_user_id: string | null;
   profiles?: {
     full_name: string | null;
   } | { full_name: string | null }[] | null;
@@ -99,14 +101,11 @@ function App() {
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [bookings, setBookings] = useState<Booking[]>([]);
-  const [view, setView] = useState<CalendarView>('week');
+  const [view, setView] = useState<CalendarView>('workWeek');
   const [currentDate, setCurrentDate] = useState(() => startOfDay(new Date()));
-  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
-  const [authEmail, setAuthEmail] = useState('');
-  const [authPassword, setAuthPassword] = useState('');
-  const [isAuthPasswordVisible, setIsAuthPasswordVisible] = useState(false);
   const [authName, setAuthName] = useState('');
   const [authMessage, setAuthMessage] = useState('');
+  const [unknownUserName, setUnknownUserName] = useState<string | null>(null);
   const [isAuthLoading, setIsAuthLoading] = useState(true);
   const [isDataLoading, setIsDataLoading] = useState(false);
   const [modalDraft, setModalDraft] = useState<BookingDraft | null>(null);
@@ -122,16 +121,21 @@ function App() {
   const range = useMemo(() => getVisibleRange(currentDate, view), [currentDate, view]);
 
   const visibleBookings = useMemo(
-    () => isMyBookingsOnly && user
-      ? bookings.filter((booking) => booking.user_id === user.id)
+    () => isMyBookingsOnly && profile?.directory_user_id
+      ? bookings.filter((booking) => booking.directory_user_id === profile.directory_user_id)
       : bookings,
-    [bookings, isMyBookingsOnly, user],
+    [bookings, isMyBookingsOnly, profile?.directory_user_id],
   );
 
   const canMutate = Boolean(profile?.is_verified);
 
   function canEditBookingOwner(ownerId?: string) {
-    return Boolean(canMutate && user && (!ownerId || ownerId === user.id));
+    const booking = ownerId ? bookings.find((item) => item.user_id === ownerId) : undefined;
+    return Boolean(
+      canMutate
+      && profile?.directory_user_id
+      && (!ownerId || booking?.directory_user_id === profile.directory_user_id),
+    );
   }
 
   useEffect(() => {
@@ -173,7 +177,7 @@ function App() {
   async function loadProfile(userId: string) {
     const { data, error } = await supabase
       .from('profiles')
-      .select('id, email, full_name, is_verified')
+      .select('id, email, full_name, is_verified, directory_user_id')
       .eq('id', userId)
       .single();
 
@@ -189,7 +193,7 @@ function App() {
     setIsDataLoading(true);
     const { data, error } = await supabase
       .from('bookings')
-      .select('id, user_id, title, starts_at, ends_at, color, recurrence_group_id, profiles:user_id(full_name)')
+      .select('id, user_id, title, starts_at, ends_at, color, recurrence_group_id, directory_user_id, profiles:user_id(full_name)')
       .lt('starts_at', end.toISOString())
       .gt('ends_at', start.toISOString())
       .order('starts_at', { ascending: true });
@@ -213,21 +217,81 @@ function App() {
       return;
     }
 
-    const result = authMode === 'login'
-      ? await supabase.auth.signInWithPassword({ email: authEmail, password: authPassword })
-      : await supabase.auth.signUp({
-        email: authEmail,
-        password: authPassword,
-        options: { data: { full_name: authName } },
-      });
+    const fullName = authName.trim();
+    if (fullName.split(/\s+/).length < 2) {
+      setAuthMessage('Введите имя и фамилию.');
+      return;
+    }
+
+    const { data: userExists, error: lookupError } = await supabase.rpc('find_directory_user', {
+      p_full_name: fullName,
+    });
+
+    if (lookupError) {
+      setAuthMessage(getDirectoryLookupErrorMessage(lookupError));
+      return;
+    }
+
+    if (!userExists) {
+      setUnknownUserName(fullName);
+      return;
+    }
+
+    const result = await supabase.auth.signInAnonymously({
+      options: { data: { full_name: fullName } },
+    });
 
     if (result.error) {
       setAuthMessage(getAuthErrorMessage(result.error));
       return;
     }
 
-    if (authMode === 'register') {
-      setAuthMessage('Регистрация выполнена. Если включено подтверждение email, проверьте почту.');
+    const { data: linked, error: linkError } = await supabase.rpc('link_current_session_to_directory_user', {
+      p_full_name: fullName,
+    });
+
+    if (linkError || !linked) {
+      await supabase.auth.signOut();
+      setAuthMessage('Не удалось открыть сессию пользователя. Проверьте SQL-схему Supabase.');
+      return;
+    }
+
+    if (result.data.user) {
+      await loadProfile(result.data.user.id);
+    }
+  }
+
+  async function handleCreateUser() {
+    if (!unknownUserName) {
+      return;
+    }
+
+    setAuthMessage('');
+    const result = await supabase.auth.signInAnonymously({
+      options: { data: { full_name: unknownUserName } },
+    });
+
+    if (result.error) {
+      setUnknownUserName(null);
+      setAuthMessage(getAuthErrorMessage(result.error));
+      return;
+    }
+
+    const { data: created, error } = await supabase.rpc('create_directory_user_application', {
+      p_full_name: unknownUserName,
+    });
+
+    if (error || !created) {
+      await supabase.auth.signOut();
+      setUnknownUserName(null);
+      setAuthMessage('Пользователь с таким именем уже существует. Проверьте имя и фамилию.');
+      return;
+    }
+
+    setUnknownUserName(null);
+
+    if (result.data.user) {
+      await loadProfile(result.data.user.id);
     }
   }
 
@@ -272,7 +336,7 @@ function App() {
   }
 
   async function saveBooking(draft: BookingDraft) {
-    if (!user || !canMutate) {
+    if (!user || !profile?.directory_user_id || !canMutate) {
       return 'Сохранение доступно только верифицированным пользователям.';
     }
 
@@ -299,6 +363,7 @@ function App() {
         ends_at: endsAt.toISOString(),
         color: draft.color,
         recurrence_group_id: recurrenceGroupId,
+        directory_user_id: profile.directory_user_id,
       };
     });
 
@@ -430,62 +495,31 @@ function App() {
           <p className="eyebrow">SmartReserve</p>
           <h1 className="page-title">Бронирование Смартотеки</h1>
           <form className="auth-form" onSubmit={handleAuthSubmit}>
-            <div className="segmented">
-              <button type="button" className={authMode === 'login' ? 'active' : ''} onClick={() => setAuthMode('login')}>
-                Вход
-              </button>
-              <button type="button" className={authMode === 'register' ? 'active' : ''} onClick={() => setAuthMode('register')}>
-                Регистрация
-              </button>
-            </div>
-
-            {authMode === 'register' && (
-              <label>
-                Имя
-                <input value={authName} onChange={(event) => setAuthName(event.target.value)} placeholder="Анна Иванова" />
-              </label>
-            )}
-
             <label>
-              Email
-              <input type="email" value={authEmail} onChange={(event) => setAuthEmail(event.target.value)} placeholder="user@example.com" required />
-            </label>
-
-            <label>
-              Пароль
-              <span className="password-field">
-                <input
-                  type={isAuthPasswordVisible ? 'text' : 'password'}
-                  value={authPassword}
-                  onChange={(event) => setAuthPassword(event.target.value)}
-                  minLength={6}
-                  required
-                />
-                <button
-                  type="button"
-                  className="password-toggle"
-                  onClick={() => setIsAuthPasswordVisible((isVisible) => !isVisible)}
-                  aria-label={isAuthPasswordVisible ? 'Скрыть пароль' : 'Показать пароль'}
-                >
-                  <svg
-                    className="password-toggle-icon"
-                    viewBox="0 0 24 24"
-                    aria-hidden="true"
-                  >
-                    <path d="M2.25 12s3.5-6.25 9.75-6.25S21.75 12 21.75 12 18.25 18.25 12 18.25 2.25 12 2.25 12Z" />
-                    <circle cx="12" cy="12" r="3" />
-                    {isAuthPasswordVisible && <path d="M4.5 19.5 19.5 4.5" />}
-                  </svg>
-                </button>
-              </span>
+              Имя и фамилия
+              <input
+                value={authName}
+                onChange={(event) => setAuthName(event.target.value)}
+                placeholder="Анна Иванова"
+                autoComplete="name"
+                required
+              />
             </label>
 
             <button className="primary-button" type="submit">
-              {authMode === 'login' ? 'Войти' : 'Зарегистрироваться'}
+              Войти
             </button>
 
             {authMessage && <p className="form-message">{authMessage}</p>}
           </form>
+
+          {unknownUserName && (
+            <UnknownUserModal
+              fullName={unknownUserName}
+              onCreate={handleCreateUser}
+              onRetry={() => setUnknownUserName(null)}
+            />
+          )}
         </section>
       </main>
     );
@@ -504,7 +538,7 @@ function App() {
           </p>
         </div>
         <div className="user-box">
-          <span>{profile?.email ?? user.email}</span>
+          <span>{profile?.full_name || profile?.email || user.email || 'Пользователь'}</span>
           <button type="button" onClick={handleSignOut}>Выйти</button>
         </div>
       </header>
@@ -537,7 +571,7 @@ function App() {
           currentDate={currentDate}
           bookings={visibleBookings}
           canCreate={canMutate}
-          currentUserId={user.id}
+          currentUserId={profile?.directory_user_id ?? ''}
           onDateSelect={(date) => {
             setCurrentDate(date);
             setView('day');
@@ -547,11 +581,10 @@ function App() {
         />
       ) : (
         <TimeGridView
-          view={view}
           visibleDays={visibleDays}
           bookings={visibleBookings}
           canMutate={canMutate}
-          currentUserId={user.id}
+          currentUserId={profile?.directory_user_id ?? ''}
           onCreate={openCreateModal}
           onOpenBooking={openEditModal}
           onMoveBooking={requestMoveBooking}
@@ -561,7 +594,7 @@ function App() {
       {modalDraft && (
         <BookingModal
           draft={modalDraft}
-          isOwnBooking={!modalDraft.userId || modalDraft.userId === user.id}
+          isOwnBooking={!modalDraft.userId || canEditBookingOwner(modalDraft.userId)}
           canMutate={canEditBookingOwner(modalDraft.userId)}
           cannotMutateReason={canMutate ? 'Редактирование чужих бронирований недоступно.' : 'Изменения доступны только после верификации.'}
           onChange={setModalDraft}
@@ -580,6 +613,34 @@ function App() {
         />
       )}
     </main>
+  );
+}
+
+function UnknownUserModal({
+  fullName,
+  onCreate,
+  onRetry,
+}: {
+  fullName: string;
+  onCreate: () => void;
+  onRetry: () => void;
+}) {
+  return (
+    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="unknown-user-title">
+      <section className="booking-modal confirmation-modal">
+        <div className="modal-header">
+          <h2 id="unknown-user-title">Пользователь не найден</h2>
+        </div>
+        <p className="confirmation-text">
+          Пользователь <strong>{fullName}</strong> отсутствует в списке пользователей.
+        </p>
+        <p className="muted">Если вы ошиблись при вводе повторите ввод, если вы еще не пользовались сервисом нажмите "Создать нового"</p>
+        <div className="modal-actions confirmation-actions">
+          <button type="button" onClick={onRetry}>Ввести ещё раз</button>
+          <button type="button" className="primary-button" onClick={onCreate}>Создать нового</button>
+        </div>
+      </section>
+    </div>
   );
 }
 
@@ -656,7 +717,6 @@ function CalendarToolbar({
           </div>
           <select value={view} onChange={(event) => onViewChange(event.target.value as CalendarView)}>
             <option value="day">День</option>
-            <option value="week">Неделя</option>
             <option value="workWeek">Рабочая неделя</option>
             <option value="month">Месяц</option>
           </select>
@@ -670,7 +730,6 @@ function CalendarToolbar({
 }
 
 function TimeGridView({
-  view,
   visibleDays,
   bookings,
   canMutate,
@@ -679,7 +738,6 @@ function TimeGridView({
   onOpenBooking,
   onMoveBooking,
 }: {
-  view: CalendarView;
   visibleDays: Date[];
   bookings: Booking[];
   canMutate: boolean;
@@ -695,7 +753,7 @@ function TimeGridView({
     }),
   );
   const gridStyle = { '--days-count': visibleDays.length } as React.CSSProperties;
-  const gridClassName = `time-grid ${view === 'week' ? 'is-week-view' : ''}`;
+  const gridClassName = 'time-grid';
 
   function handleDragEnd(event: DragEndEvent) {
     const booking = event.active.data.current?.booking as Booking | undefined;
@@ -752,8 +810,8 @@ function TimeGridView({
                   <DraggableBookingCard
                     key={booking.id}
                     booking={booking}
-                    isOwnBooking={booking.user_id === currentUserId}
-                    canDrag={canMutate && booking.user_id === currentUserId}
+                    isOwnBooking={booking.directory_user_id === currentUserId}
+                    canDrag={canMutate && booking.directory_user_id === currentUserId}
                     onOpen={onOpenBooking}
                   />
                 ))}
@@ -862,7 +920,7 @@ function MonthView({
               <MonthBookingButton
                 key={booking.id}
                 booking={booking}
-                isOwnBooking={booking.user_id === currentUserId}
+                isOwnBooking={booking.directory_user_id === currentUserId}
                 onOpenBooking={onOpenBooking}
               />
             ))}
@@ -1215,7 +1273,20 @@ function getAuthErrorMessage(error: AuthError) {
   if (error.message.includes('Invalid login credentials')) {
     return 'Неверный email или пароль.';
   }
+  if (error.message.includes('Anonymous sign-ins are disabled')) {
+    return 'Анонимная регистрация отключена. Включите Anonymous sign-ins в настройках Supabase Auth.';
+  }
   return error.message;
+}
+
+function getDirectoryLookupErrorMessage(error: { code?: string; message: string }) {
+  if (error.code === 'PGRST202' || error.message.includes('find_directory_user')) {
+    return 'Функция проверки пользователей ещё не настроена в Supabase. Выполните полный SQL из supabase/schema.sql в SQL Editor и повторите попытку.';
+  }
+  if (error.code === '42501') {
+    return 'Supabase не разрешает проверку пользователей. Выполните полный SQL из supabase/schema.sql, чтобы выдать права функции.';
+  }
+  return `Не удалось проверить пользователя: ${error.message}`;
 }
 
 function startOfDay(date: Date) {
@@ -1272,8 +1343,7 @@ function getVisibleDays(date: Date, view: CalendarView) {
     const weekStart = startOfWeek(date);
     return Array.from({ length: 5 }, (_, index) => addDays(weekStart, index));
   }
-  const weekStart = startOfWeek(date);
-  return Array.from({ length: 7 }, (_, index) => addDays(weekStart, index));
+  return [startOfDay(date)];
 }
 
 function getTodayButtonLabel(view: CalendarView) {
@@ -1281,7 +1351,7 @@ function getTodayButtonLabel(view: CalendarView) {
     return 'Текущий месяц';
   }
 
-  if (view === 'week' || view === 'workWeek') {
+  if (view === 'workWeek') {
     return 'Текущая неделя';
   }
 
