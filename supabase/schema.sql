@@ -102,12 +102,36 @@ language plpgsql
 security definer
 set search_path = public
 as $$
+declare
+  user_full_name text;
 begin
+  user_full_name := coalesce(new.raw_user_meta_data->>'full_name', '');
+  
+  -- Для анонимных пользователей: удаляем старые неиспользуемые профили с тем же full_name
+  -- чтобы избежать накопления дубликатов при повторных входах
+  if new.is_anonymous and char_length(trim(user_full_name)) > 0 then
+    delete from public.profiles
+    where id in (
+      select p.id
+      from public.profiles p
+      join auth.users u on u.id = p.id
+      where u.is_anonymous = true
+        and lower(regexp_replace(trim(p.full_name), '\s+', ' ', 'g')) = 
+            lower(regexp_replace(trim(user_full_name), '\s+', ' ', 'g'))
+        and p.id != new.id
+        -- Удаляем только профили без бронирований
+        and not exists (
+          select 1 from public.bookings where user_id = p.id
+        )
+    );
+  end if;
+  
+  -- Вставляем запись в profiles только если такого id еще нет
   insert into public.profiles (id, email, full_name)
   values (
     new.id,
     new.email,
-    coalesce(new.raw_user_meta_data->>'full_name', '')
+    user_full_name
   )
   on conflict (id) do nothing;
 
@@ -168,8 +192,7 @@ begin
 
   update public.profiles
   set directory_user_id = matched_user_id,
-      full_name = p_full_name,
-      is_verified = (select is_verified from public.directory_users where id = matched_user_id)
+      full_name = p_full_name
   where id = auth.uid();
 
   return found;
@@ -200,8 +223,7 @@ begin
 
   update public.profiles
   set directory_user_id = new_directory_user_id,
-      full_name = trim(p_full_name),
-      is_verified = false
+      full_name = trim(p_full_name)
   where id = auth.uid();
 
   return found;
@@ -237,39 +259,35 @@ for select
 to authenticated
 using (true);
 
-drop policy if exists "Verified users can create bookings" on public.bookings;
-create policy "Verified users can create bookings"
+drop policy if exists "Authenticated users can create bookings" on public.bookings;
+create policy "Authenticated users can create bookings"
 on public.bookings
 for insert
 to authenticated
 with check (
-  public.is_current_user_verified()
-  and user_id = auth.uid()
+  user_id = auth.uid()
   and directory_user_id = (select directory_user_id from public.profiles where id = auth.uid())
 );
 
-drop policy if exists "Verified users can update own bookings" on public.bookings;
-create policy "Verified users can update own bookings"
+drop policy if exists "Authenticated users can update own bookings" on public.bookings;
+create policy "Authenticated users can update own bookings"
 on public.bookings
 for update
 to authenticated
 using (
-  public.is_current_user_verified()
-  and directory_user_id = (select directory_user_id from public.profiles where id = auth.uid())
+  directory_user_id = (select directory_user_id from public.profiles where id = auth.uid())
 )
 with check (
-  public.is_current_user_verified()
-  and directory_user_id = (select directory_user_id from public.profiles where id = auth.uid())
+  directory_user_id = (select directory_user_id from public.profiles where id = auth.uid())
 );
 
-drop policy if exists "Verified users can delete own bookings" on public.bookings;
-create policy "Verified users can delete own bookings"
+drop policy if exists "Authenticated users can delete own bookings" on public.bookings;
+create policy "Authenticated users can delete own bookings"
 on public.bookings
 for delete
 to authenticated
 using (
-  public.is_current_user_verified()
-  and directory_user_id = (select directory_user_id from public.profiles where id = auth.uid())
+  directory_user_id = (select directory_user_id from public.profiles where id = auth.uid())
 );
 
 -- Manual verification example:

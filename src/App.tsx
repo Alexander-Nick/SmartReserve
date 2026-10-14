@@ -57,7 +57,6 @@ type Profile = {
   id: string;
   email: string | null;
   full_name: string | null;
-  is_verified: boolean;
   directory_user_id: string | null;
 };
 
@@ -127,7 +126,7 @@ function App() {
     [bookings, isMyBookingsOnly, profile?.directory_user_id],
   );
 
-  const canMutate = Boolean(profile?.is_verified);
+  const canMutate = Boolean(profile); // Все залогиненные пользователи могут редактировать
 
   function canEditBookingOwner(ownerId?: string) {
     const booking = ownerId ? bookings.find((item) => item.user_id === ownerId) : undefined;
@@ -177,7 +176,7 @@ function App() {
   async function loadProfile(userId: string) {
     const { data, error } = await supabase
       .from('profiles')
-      .select('id, email, full_name, is_verified, directory_user_id')
+      .select('id, email, full_name, directory_user_id')
       .eq('id', userId)
       .single();
 
@@ -237,13 +236,30 @@ function App() {
       return;
     }
 
-    const result = await supabase.auth.signInAnonymously({
-      options: { data: { full_name: fullName } },
-    });
+    // Проверяем существующую сессию
+    const { data: { session } } = await supabase.auth.getSession();
+    
+    let userId: string;
+    if (session?.user) {
+      // Используем существующую сессию
+      userId = session.user.id;
+    } else {
+      // Создаем новую анонимную сессию только если её нет
+      const result = await supabase.auth.signInAnonymously({
+        options: { data: { full_name: fullName } },
+      });
 
-    if (result.error) {
-      setAuthMessage(getAuthErrorMessage(result.error));
-      return;
+      if (result.error) {
+        setAuthMessage(getAuthErrorMessage(result.error));
+        return;
+      }
+
+      if (!result.data.user) {
+        setAuthMessage('Не удалось создать сессию.');
+        return;
+      }
+
+      userId = result.data.user.id;
     }
 
     const { data: linked, error: linkError } = await supabase.rpc('link_current_session_to_directory_user', {
@@ -256,9 +272,7 @@ function App() {
       return;
     }
 
-    if (result.data.user) {
-      await loadProfile(result.data.user.id);
-    }
+    await loadProfile(userId);
   }
 
   async function handleCreateUser() {
@@ -267,14 +281,33 @@ function App() {
     }
 
     setAuthMessage('');
-    const result = await supabase.auth.signInAnonymously({
-      options: { data: { full_name: unknownUserName } },
-    });
+    
+    // Проверяем существующую сессию
+    const { data: { session } } = await supabase.auth.getSession();
+    
+    let userId: string;
+    if (session?.user) {
+      // Используем существующую сессию
+      userId = session.user.id;
+    } else {
+      // Создаем новую анонимную сессию только если её нет
+      const result = await supabase.auth.signInAnonymously({
+        options: { data: { full_name: unknownUserName } },
+      });
 
-    if (result.error) {
-      setUnknownUserName(null);
-      setAuthMessage(getAuthErrorMessage(result.error));
-      return;
+      if (result.error) {
+        setUnknownUserName(null);
+        setAuthMessage(getAuthErrorMessage(result.error));
+        return;
+      }
+
+      if (!result.data.user) {
+        setUnknownUserName(null);
+        setAuthMessage('Не удалось создать сессию.');
+        return;
+      }
+
+      userId = result.data.user.id;
     }
 
     const { data: created, error } = await supabase.rpc('create_directory_user_application', {
@@ -289,10 +322,7 @@ function App() {
     }
 
     setUnknownUserName(null);
-
-    if (result.data.user) {
-      await loadProfile(result.data.user.id);
-    }
+    await loadProfile(userId);
   }
 
   async function handleSignOut() {
@@ -301,7 +331,7 @@ function App() {
 
   function openCreateModal(date: Date) {
     if (!canMutate) {
-      setNotice('Создание доступно после ручной верификации администратором.');
+      setNotice('Для создания событий необходимо войти в систему.');
       return;
     }
 
@@ -532,9 +562,7 @@ function App() {
           <p className="eyebrow">SmartReserve</p>
           <h1 className="page-title">Бронирование Смартотеки</h1>
           <p className="muted">
-            {profile?.is_verified
-              ? 'Вы верифицированы: доступно создание, редактирование и перенос событий.'
-              : 'Вы можете просматривать календарь. Создание доступно после ручной верификации.'}
+            Доступно создание, редактирование и перенос событий.
           </p>
         </div>
         <div className="user-box">
