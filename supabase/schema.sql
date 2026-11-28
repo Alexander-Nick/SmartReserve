@@ -49,14 +49,25 @@ create table if not exists public.bookings (
   ends_at timestamptz not null,
   color text not null,
   recurrence_group_id uuid,
+  recurrence_pattern text check (recurrence_pattern in ('weekly', 'biweekly', 'workdays') or recurrence_pattern is null),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   constraint bookings_valid_time_range check (ends_at > starts_at),
   constraint bookings_color_format check (color ~ '^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$'),
-  constraint bookings_no_overlap exclude using gist (tstzrange(starts_at, ends_at, '[)') with &&)
+  constraint bookings_no_overlap exclude using gist (tstzrange(starts_at, ends_at, '[)') with &&) deferrable initially immediate
 );
 
 alter table public.bookings add column if not exists directory_user_id uuid references public.directory_users(id) on delete set null;
+alter table public.bookings add column if not exists recurrence_pattern text;
+alter table public.bookings drop constraint if exists bookings_recurrence_pattern_check;
+alter table public.bookings add constraint bookings_recurrence_pattern_check
+  check (recurrence_pattern in ('weekly', 'biweekly', 'workdays') or recurrence_pattern is null);
+
+alter table public.bookings drop constraint if exists bookings_no_overlap;
+alter table public.bookings
+  add constraint bookings_no_overlap
+  exclude using gist (tstzrange(starts_at, ends_at, '[)') with &&)
+  deferrable initially immediate;
 
 update public.bookings bookings
 set directory_user_id = profiles.directory_user_id
@@ -230,9 +241,100 @@ begin
 end;
 $$;
 
+drop function if exists public.update_booking_series(uuid, uuid, text, timestamptz, timestamptz, text);
+drop function if exists public.update_booking_series(uuid, uuid, text, timestamptz, timestamptz, text, text, jsonb);
+drop function if exists public.update_booking_series(uuid, uuid, text, timestamptz, timestamptz, text, text, jsonb, uuid, uuid);
+
+create function public.update_booking_series(
+  p_recurrence_group_id uuid,
+  p_selected_booking_id uuid,
+  p_title text,
+  p_starts_at timestamptz,
+  p_ends_at timestamptz,
+  p_color text,
+  p_recurrence_pattern text,
+  p_new_occurrences jsonb,
+  p_user_id uuid,
+  p_directory_user_id uuid
+)
+returns void
+language plpgsql
+as $$
+declare
+  selected_booking public.bookings;
+  start_shift interval;
+  new_duration interval;
+begin
+  select * into selected_booking
+  from public.bookings
+  where id = p_selected_booking_id
+    and recurrence_group_id = p_recurrence_group_id;
+
+  if selected_booking.id is null then
+    raise exception 'Booking does not belong to the recurrence group';
+  end if;
+
+  start_shift := p_starts_at - selected_booking.starts_at;
+  new_duration := p_ends_at - p_starts_at;
+
+  if new_duration <= interval '0 seconds' then
+    raise exception 'Booking end time must be later than start time';
+  end if;
+
+  if p_recurrence_pattern not in ('weekly', 'biweekly', 'workdays') then
+    raise exception 'Invalid recurrence pattern';
+  end if;
+
+  if start_shift = interval '0 seconds'
+    and new_duration = selected_booking.ends_at - selected_booking.starts_at then
+    update public.bookings
+    set title = trim(p_title),
+        color = p_color,
+        recurrence_pattern = p_recurrence_pattern
+    where recurrence_group_id = p_recurrence_group_id;
+  else
+    set constraints public.bookings_no_overlap deferred;
+
+    update public.bookings
+    set title = trim(p_title),
+        starts_at = starts_at + start_shift,
+        ends_at = starts_at + start_shift + new_duration,
+        color = p_color,
+        recurrence_pattern = p_recurrence_pattern
+    where recurrence_group_id = p_recurrence_group_id;
+  end if;
+
+  if jsonb_array_length(p_new_occurrences) > 0 then
+    set constraints public.bookings_no_overlap deferred;
+
+    insert into public.bookings (
+      user_id,
+      directory_user_id,
+      title,
+      starts_at,
+      ends_at,
+      color,
+      recurrence_group_id,
+      recurrence_pattern
+    )
+    select
+      p_user_id,
+      p_directory_user_id,
+      trim(p_title),
+      occurrence.starts_at,
+      occurrence.ends_at,
+      p_color,
+      p_recurrence_group_id,
+      p_recurrence_pattern
+    from jsonb_to_recordset(p_new_occurrences) as occurrence(starts_at timestamptz, ends_at timestamptz);
+  end if;
+end;
+$$;
+
 grant execute on function public.find_directory_user(text) to anon, authenticated;
 grant execute on function public.link_current_session_to_directory_user(text) to authenticated;
 grant execute on function public.create_directory_user_application(text) to authenticated;
+grant execute on function public.update_booking_series(uuid, uuid, text, timestamptz, timestamptz, text, text, jsonb, uuid, uuid) to authenticated;
 
 alter table public.profiles enable row level security;
 alter table public.bookings enable row level security;

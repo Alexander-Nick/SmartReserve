@@ -499,6 +499,18 @@ input.input-error-highlight {
   margin-top: 4px;
 }
 
+.edit-booking-scope-actions .edit-booking-scope-button {
+  padding: 8px 12px;
+  font-size: inherit;
+  font-style: normal;
+  font-weight: 400;
+}
+
+.edit-booking-scope-actions .edit-current-booking-button {
+  background: #2563eb;
+  color: #ffffff;
+}
+
 .form-row > label {
   flex: 1;
 }

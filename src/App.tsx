@@ -17,8 +17,6 @@ const SLOT_HEIGHT_PX = 34;
 const DAY_START_HOUR = 9;
 const DAY_END_HOUR = 20;
 const DAY_COLUMN_WIDTH_PX = 220;
-const WEEKLY_RECURRENCE_OCCURRENCES = 12;
-const WORKDAY_RECURRENCE_OCCURRENCES = 20;
 
 const BOOKING_COLORS = [
   '#2563EB88',
@@ -51,7 +49,7 @@ const MONTH_NAMES = [
 const WEEKDAY_NAMES = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 
 type CalendarView = 'day' | 'workWeek' | 'month';
-type RecurrencePattern = 'weekly' | 'workdays';
+type RecurrencePattern = 'weekly' | 'biweekly' | 'workdays';
 
 type Profile = {
   id: string;
@@ -68,6 +66,7 @@ type Booking = {
   ends_at: string;
   color: string;
   recurrence_group_id: string | null;
+  recurrence_pattern: RecurrencePattern | null;
   directory_user_id: string | null;
   profiles?: {
     full_name: string | null;
@@ -83,7 +82,10 @@ type BookingDraft = {
   color: string;
   isRecurring: boolean;
   recurrencePattern: RecurrencePattern;
+  recurrenceEndDate: Date;
+  initialRecurrenceEndDate?: Date;
   recurrenceGroupId?: string | null;
+  editEntireSeries?: boolean;
   userId?: string;
   creatorName?: string | null;
 };
@@ -108,6 +110,7 @@ function App() {
   const [isAuthLoading, setIsAuthLoading] = useState(true);
   const [isDataLoading, setIsDataLoading] = useState(false);
   const [modalDraft, setModalDraft] = useState<BookingDraft | null>(null);
+  const [bookingToEdit, setBookingToEdit] = useState<Booking | null>(null);
   const [pendingMove, setPendingMove] = useState<PendingBookingMove | null>(null);
   const [notice, setNotice] = useState('');
   const [isMyBookingsOnly, setIsMyBookingsOnly] = useState(false);
@@ -192,7 +195,7 @@ function App() {
     setIsDataLoading(true);
     const { data, error } = await supabase
       .from('bookings')
-      .select('id, user_id, title, starts_at, ends_at, color, recurrence_group_id, directory_user_id, profiles:user_id(full_name)')
+      .select('id, user_id, title, starts_at, ends_at, color, recurrence_group_id, recurrence_pattern, directory_user_id, profiles:user_id(full_name)')
       .lt('starts_at', end.toISOString())
       .gt('ends_at', start.toISOString())
       .order('starts_at', { ascending: true });
@@ -344,12 +347,32 @@ function App() {
       color: BOOKING_COLORS[0],
       isRecurring: false,
       recurrencePattern: 'weekly',
+      recurrenceEndDate: startOfDay(roundedDate),
     });
   }
 
-  function openEditModal(booking: Booking) {
+  async function openEditModal(booking: Booking, editEntireSeries = false) {
     const startsAt = new Date(booking.starts_at);
     const endsAt = new Date(booking.ends_at);
+    let recurrenceEndDate = startOfDay(startsAt);
+    let recurrencePattern: RecurrencePattern = booking.recurrence_pattern ?? 'weekly';
+
+    if (editEntireSeries && booking.recurrence_group_id) {
+      const { data, error } = await supabase
+        .from('bookings')
+        .select('starts_at, recurrence_pattern')
+        .eq('recurrence_group_id', booking.recurrence_group_id)
+        .order('starts_at', { ascending: true });
+
+      if (error) {
+        setNotice('Не удалось загрузить дату окончания серии.');
+      } else if (data?.length) {
+        recurrenceEndDate = startOfDay(new Date(data[data.length - 1].starts_at));
+        recurrencePattern = data.find((item) => item.recurrence_pattern)?.recurrence_pattern
+          ?? inferRecurrencePattern(data.map((item) => new Date(item.starts_at)));
+      }
+    }
+
     setModalDraft({
       id: booking.id,
       title: booking.title,
@@ -358,11 +381,23 @@ function App() {
       endsAtTime: formatTimeValue(endsAt),
       color: booking.color,
       isRecurring: false,
-      recurrencePattern: 'weekly',
+      recurrencePattern,
+      recurrenceEndDate,
+      initialRecurrenceEndDate: recurrenceEndDate,
       recurrenceGroupId: booking.recurrence_group_id,
+      editEntireSeries,
       userId: booking.user_id,
       creatorName: getBookingCreatorName(booking),
     });
+  }
+
+  function requestEditBooking(booking: Booking) {
+    if (booking.recurrence_group_id) {
+      setBookingToEdit(booking);
+      return;
+    }
+
+    void openEditModal(booking);
   }
 
   async function saveBooking(draft: BookingDraft) {
@@ -381,7 +416,7 @@ function App() {
 
     const occurrences = draft.id || !draft.isRecurring
       ? [draft.date]
-      : getRecurringBookingDates(draft.date, draft.recurrencePattern);
+      : getRecurringBookingDates(draft.date, draft.recurrenceEndDate, draft.recurrencePattern);
     const recurrenceGroupId = !draft.id && draft.isRecurring ? crypto.randomUUID() : null;
     const payloads = occurrences.map((date) => {
       const startsAt = combineDateAndTime(date, draft.startsAtTime);
@@ -393,22 +428,63 @@ function App() {
         ends_at: endsAt.toISOString(),
         color: draft.color,
         recurrence_group_id: recurrenceGroupId,
+        recurrence_pattern: draft.isRecurring ? draft.recurrencePattern : null,
         directory_user_id: profile.directory_user_id,
       };
     });
+    const originalBooking = draft.id ? bookings.find((booking) => booking.id === draft.id) : undefined;
+    const hasTimeChanged = !originalBooking
+      || new Date(originalBooking.starts_at).getTime() !== new Date(payloads[0].starts_at).getTime()
+      || new Date(originalBooking.ends_at).getTime() !== new Date(payloads[0].ends_at).getTime();
+    const newSeriesOccurrences = draft.editEntireSeries && draft.initialRecurrenceEndDate
+      ? getAdditionalRecurringBookingDates(
+        draft.initialRecurrenceEndDate,
+        draft.recurrenceEndDate,
+        draft.recurrencePattern,
+      ).map((date) => ({
+        starts_at: combineDateAndTime(date, draft.startsAtTime).toISOString(),
+        ends_at: combineDateAndTime(date, draft.endsAtTime).toISOString(),
+      }))
+      : [];
 
     const response = draft.id
-      ? await supabase.from('bookings').update(payloads[0]).eq('id', draft.id)
+      ? draft.editEntireSeries && draft.recurrenceGroupId
+        ? hasTimeChanged || newSeriesOccurrences.length > 0
+          ? await supabase.rpc('update_booking_series', {
+            p_recurrence_group_id: draft.recurrenceGroupId,
+            p_selected_booking_id: draft.id,
+            p_title: payloads[0].title,
+            p_starts_at: payloads[0].starts_at,
+            p_ends_at: payloads[0].ends_at,
+            p_color: payloads[0].color,
+            p_recurrence_pattern: draft.recurrencePattern,
+            p_new_occurrences: newSeriesOccurrences,
+            p_user_id: user.id,
+            p_directory_user_id: profile.directory_user_id,
+          })
+          : await supabase
+            .from('bookings')
+            .update({
+              title: payloads[0].title,
+              color: payloads[0].color,
+              recurrence_pattern: draft.recurrencePattern,
+            })
+            .eq('recurrence_group_id', draft.recurrenceGroupId)
+        : await supabase.from('bookings').update(payloads[0]).eq('id', draft.id)
       : await supabase.from('bookings').insert(payloads.map((payload) => ({ ...payload, user_id: user.id })));
 
     if (response.error) {
-      return draft.isRecurring && !draft.id
-        ? 'Не удалось сохранить серию: нет прав или одно из повторений пересекается с другим бронированием.'
-        : 'Не удалось сохранить: нет прав или время пересекается с другим бронированием.';
+      return getBookingSaveErrorMessage(response.error, draft.isRecurring && !draft.id);
     }
 
     setModalDraft(null);
-    setNotice(draft.isRecurring && !draft.id ? `Создана серия бронирований: ${payloads.length}.` : 'Бронирование сохранено.');
+    setNotice(
+      draft.isRecurring && !draft.id
+        ? `Создана серия бронирований: ${payloads.length}.`
+        : draft.editEntireSeries
+          ? 'Серия бронирований сохранена.'
+          : 'Бронирование сохранено.',
+    );
     await loadBookings(range.start, range.end);
     return null;
   }
@@ -605,7 +681,7 @@ function App() {
             setView('day');
           }}
           onCreate={openCreateModal}
-          onOpenBooking={openEditModal}
+          onOpenBooking={requestEditBooking}
         />
       ) : (
         <TimeGridView
@@ -614,7 +690,7 @@ function App() {
           canMutate={canMutate}
           currentUserId={profile?.directory_user_id ?? ''}
           onCreate={openCreateModal}
-          onOpenBooking={openEditModal}
+          onOpenBooking={requestEditBooking}
           onMoveBooking={requestMoveBooking}
         />
       )}
@@ -630,6 +706,20 @@ function App() {
           onSave={saveBooking}
           onDelete={modalDraft.id && canEditBookingOwner(modalDraft.userId) ? () => deleteBooking(modalDraft.id!) : undefined}
           onDeleteSeries={modalDraft.recurrenceGroupId && canEditBookingOwner(modalDraft.userId) ? () => deleteBookingSeries(modalDraft.recurrenceGroupId!) : undefined}
+        />
+      )}
+
+      {bookingToEdit && (
+        <EditBookingScopeModal
+          onCancel={() => setBookingToEdit(null)}
+          onEditCurrent={() => {
+            void openEditModal(bookingToEdit);
+            setBookingToEdit(null);
+          }}
+          onEditSeries={() => {
+            void openEditModal(bookingToEdit, true);
+            setBookingToEdit(null);
+          }}
         />
       )}
 
@@ -1016,6 +1106,32 @@ function MoveConfirmationModal({
   );
 }
 
+function EditBookingScopeModal({
+  onCancel,
+  onEditCurrent,
+  onEditSeries,
+}: {
+  onCancel: () => void;
+  onEditCurrent: () => void;
+  onEditSeries: () => void;
+}) {
+  return (
+    <div className="modal-backdrop" role="presentation">
+      <section className="booking-modal confirmation-modal" role="dialog" aria-modal="true" aria-labelledby="edit-booking-scope-title">
+        <div className="modal-header">
+          <h2 id="edit-booking-scope-title">Редактирование бронирования</h2>
+          <button type="button" onClick={onCancel} aria-label="Закрыть">×</button>
+        </div>
+        <p className="confirmation-text">Это бронирование входит в регулярную серию. Выберите, что нужно изменить.</p>
+        <div className="modal-actions confirmation-actions edit-booking-scope-actions">
+          <button type="button" className="edit-booking-scope-button edit-current-booking-button" onClick={onEditCurrent}>Редактировать текущее бронирование</button>
+          <button type="button" className="primary-button edit-booking-scope-button" onClick={onEditSeries}>Редактировать серию</button>
+        </div>
+      </section>
+    </div>
+  );
+}
+
 function BookingModal({
   draft,
   isOwnBooking,
@@ -1038,6 +1154,7 @@ function BookingModal({
   onDeleteSeries?: () => void;
 }) {
   const [isDatePickerOpen, setIsDatePickerOpen] = useState(false);
+  const [isEndDatePickerOpen, setIsEndDatePickerOpen] = useState(false);
   const [isTitleInvalid, setIsTitleInvalid] = useState(false);
   const [saveError, setSaveError] = useState('');
   const timeOptions = getVisibleTimeSlots();
@@ -1076,7 +1193,7 @@ function BookingModal({
     <div className="modal-backdrop" role="presentation">
       <section className="booking-modal" role="dialog" aria-modal="true" aria-labelledby="booking-modal-title">
         <div className="modal-header">
-          <h2 id="booking-modal-title">{draft.id ? 'Редактирование' : 'Новое бронирование'}</h2>
+          <h2 id="booking-modal-title">{draft.id ? draft.editEntireSeries ? 'Редактирование серии' : 'Редактирование' : 'Новое бронирование'}</h2>
           <button type="button" onClick={onClose}>×</button>
         </div>
 
@@ -1087,6 +1204,10 @@ function BookingModal({
         )}
 
         {!canMutate && <p className="warning">{cannotMutateReason}</p>}
+
+        {draft.editEntireSeries && (
+          <p className="warning">Изменения даты и времени будут применены ко всей серии с сохранением интервалов между бронированиями.</p>
+        )}
 
         {shouldShowTitleField && (
           <label>
@@ -1103,7 +1224,7 @@ function BookingModal({
         )}
 
         <label className="date-field">
-          Дата
+          Дата начала
           <button type="button" className="date-field-button" onClick={() => setIsDatePickerOpen((value) => !value)} disabled={!canMutate}>
             {formatDate(draft.date)}
           </button>
@@ -1133,30 +1254,52 @@ function BookingModal({
           </label>
         </div>
 
-        {!draft.id && (
+        {(!draft.id || draft.editEntireSeries) && (
           <div className="recurrence-fields">
-            <label className="checkbox-field">
-              <input
-                type="checkbox"
-                checked={draft.isRecurring}
-                onChange={(event) => handleDraftChange({ ...draft, isRecurring: event.target.checked })}
-                disabled={!canMutate}
-              />
-              <span>Создать регулярное бронирование</span>
-            </label>
-
-            {draft.isRecurring && (
-              <label>
-                Повторять
-                <select
-                  value={draft.recurrencePattern}
-                  onChange={(event) => handleDraftChange({ ...draft, recurrencePattern: event.target.value as RecurrencePattern })}
+            {!draft.id && (
+              <label className="checkbox-field">
+                <input
+                  type="checkbox"
+                  checked={draft.isRecurring}
+                  onChange={(event) => handleDraftChange({ ...draft, isRecurring: event.target.checked })}
                   disabled={!canMutate}
-                >
-                  <option value="weekly">Раз в неделю</option>
-                  <option value="workdays">Каждый рабочий день</option>
-                </select>
+                />
+                <span>Создать регулярное бронирование</span>
               </label>
+            )}
+
+            {(draft.isRecurring || draft.editEntireSeries) && (
+              <>
+                <label className="date-field">
+                  Дата окончания
+                  <button type="button" className="date-field-button" onClick={() => setIsEndDatePickerOpen((value) => !value)} disabled={!canMutate}>
+                    {formatDate(draft.recurrenceEndDate)}
+                  </button>
+                  {isEndDatePickerOpen && (
+                    <DatePickerPopover
+                      selectedDate={draft.recurrenceEndDate}
+                      onSelectDate={(recurrenceEndDate) => {
+                        handleDraftChange({ ...draft, recurrenceEndDate });
+                        setIsEndDatePickerOpen(false);
+                      }}
+                    />
+                  )}
+                </label>
+                {!draft.editEntireSeries && (
+                  <label>
+                    Повторять
+                    <select
+                      value={draft.recurrencePattern}
+                      onChange={(event) => handleDraftChange({ ...draft, recurrencePattern: event.target.value as RecurrencePattern })}
+                      disabled={!canMutate}
+                    >
+                      <option value="workdays">Каждый рабочий день</option>
+                      <option value="weekly">Раз в неделю</option>
+                      <option value="biweekly">Раз в две недели</option>
+                    </select>
+                  </label>
+                )}
+              </>
             )}
           </div>
         )}
@@ -1291,6 +1434,9 @@ function validateDraft(draft: BookingDraft) {
   if (endsAt <= startsAt) {
     return 'Время окончания должно быть позже времени начала.';
   }
+  if ((draft.isRecurring || draft.editEntireSeries) && draft.recurrenceEndDate < draft.date) {
+    return 'Дата окончания не может быть раньше даты начала.';
+  }
   if (!BOOKING_COLORS.includes(draft.color as (typeof BOOKING_COLORS)[number])) {
     return 'Выберите цвет из палитры.';
   }
@@ -1317,6 +1463,16 @@ function getDirectoryLookupErrorMessage(error: { code?: string; message: string 
   return `Не удалось проверить пользователя: ${error.message}`;
 }
 
+function getBookingSaveErrorMessage(error: { code?: string; message: string }, isNewRecurringBooking: boolean) {
+  if (error.code === '23514' && error.message.includes('recurrence_pattern')) {
+    return 'В Supabase не применено обновление для периодичности «Раз в две недели». Выполните актуальный SQL из supabase/schema.sql в SQL Editor.';
+  }
+
+  return isNewRecurringBooking
+    ? 'Не удалось сохранить серию: нет прав или одно из повторений пересекается с другим бронированием.'
+    : 'Не удалось сохранить: нет прав или время пересекается с другим бронированием.';
+}
+
 function startOfDay(date: Date) {
   const result = new Date(date);
   result.setHours(0, 0, 0, 0);
@@ -1329,15 +1485,26 @@ function addDays(date: Date, days: number) {
   return result;
 }
 
-function getRecurringBookingDates(startDate: Date, pattern: RecurrencePattern) {
-  if (pattern === 'weekly') {
-    return Array.from({ length: WEEKLY_RECURRENCE_OCCURRENCES }, (_, index) => addDays(startDate, index * 7));
+function getRecurringBookingDates(startDate: Date, endDate: Date, pattern: RecurrencePattern) {
+  const lastDate = startOfDay(endDate);
+
+  if (pattern === 'weekly' || pattern === 'biweekly') {
+    const dates: Date[] = [];
+    let currentDate = startOfDay(startDate);
+    const intervalDays = pattern === 'biweekly' ? 14 : 7;
+
+    while (currentDate <= lastDate) {
+      dates.push(currentDate);
+      currentDate = addDays(currentDate, intervalDays);
+    }
+
+    return dates;
   }
 
   const dates: Date[] = [];
   let currentDate = startOfDay(startDate);
 
-  while (dates.length < WORKDAY_RECURRENCE_OCCURRENCES) {
+  while (currentDate <= lastDate) {
     const dayIndex = getMondayBasedDayIndex(currentDate);
 
     if (dayIndex < 5) {
@@ -1348,6 +1515,27 @@ function getRecurringBookingDates(startDate: Date, pattern: RecurrencePattern) {
   }
 
   return dates;
+}
+
+function getAdditionalRecurringBookingDates(lastDate: Date, endDate: Date, pattern: RecurrencePattern) {
+  return getRecurringBookingDates(lastDate, endDate, pattern)
+    .filter((date) => date > startOfDay(lastDate));
+}
+
+function inferRecurrencePattern(dates: Date[]): RecurrencePattern {
+  if (dates.length < 2) {
+    return 'weekly';
+  }
+
+  const intervals = dates.slice(1).map((date, index) =>
+    Math.round((startOfDay(date).getTime() - startOfDay(dates[index]).getTime()) / 86_400_000),
+  );
+
+  if (intervals.every((interval) => interval === 14)) {
+    return 'biweekly';
+  }
+
+  return intervals.every((interval) => interval === 7) ? 'weekly' : 'workdays';
 }
 
 function addMinutes(date: Date, minutes: number) {
